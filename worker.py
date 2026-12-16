@@ -1,7 +1,9 @@
 """One short-lived background supervisor per submitted task. No client handles."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -152,6 +154,22 @@ def attach_windows(group, pid):
         process.Close()
 
 
+@contextmanager
+def output_folder(wait=5):
+    """Temporary CLI output. A killed process can hold its files for a moment on Windows,
+    so retry the cleanup and never let it replace the task's own result or error."""
+    folder = Path(tempfile.mkdtemp(prefix='td-output-'))
+    try:
+        yield folder
+    finally:
+        deadline = time.monotonic() + wait
+        while True:
+            shutil.rmtree(folder, ignore_errors=True)
+            if not folder.exists() or time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+
+
 def run(store, job):
     with store.connect() as db:
         path = store.project(db, job['project'])
@@ -176,9 +194,9 @@ def run(store, job):
     group = windows_job() if os.name == 'nt' else None
     opts = dict(creationflags=subprocess.CREATE_NO_WINDOW) if group is not None else dict(start_new_session=True)
     # Independent file handles avoid moving the child writer's cursor on Windows.
-    with (tempfile.TemporaryDirectory(prefix='td-output-') as tmp,
-          (Path(tmp) / 'events').open('wb') as out,
-          (Path(tmp) / 'events').open('rb') as reader,
+    with (output_folder() as tmp,
+          (tmp / 'events').open('wb') as out,
+          (tmp / 'events').open('rb') as reader,
           tempfile.TemporaryFile() as err):
         preview = ReplyPreview(job['provider'])
         proc = subprocess.Popen(cmd, cwd=path, env=env, stdin=subprocess.PIPE, stdout=out,
