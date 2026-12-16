@@ -1,5 +1,7 @@
 # Team Dispatch
 
+**简体中文** | [English](README.en.md)
+
 让 **Codex** 和 **Claude Code** 在同一个项目里互相派任务的本地 MCP 服务器，适用于 Windows。
 
 在 Claude Code 里说“请 Codex 独立复核这次修改”，或者在 Codex 里说“让 Claude 找出最重要的三个测试缺口”，任务就会在后台交给对方执行，结果回到当前聊天。
