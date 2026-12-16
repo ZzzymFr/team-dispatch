@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>项目动态</title>
+<style>
+:root{color-scheme:light dark;--ink:#1d2e34;--muted:#60727a;--line:#dce4e5;--soft:#f4f7f7;--green:#087760;--orange:#ae512f;--blue:#245ead;--danger:#b23636}
+@media(prefers-color-scheme:dark){:root{--ink:#ebefef;--muted:#a7b9c0;--line:#3f4e54;--soft:#212e33;--green:#67dabc;--orange:#fba981;--blue:#8cbcff;--danger:#fc9797}}
+*{box-sizing:border-box}
+body{font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);margin:0;background:transparent;overflow-wrap:anywhere}
+main{padding:14px 16px;border:1px solid var(--line);border-radius:14px}
+header,nav,.meta,footer,.controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,footer{justify-content:space-between}
+h1{font-size:18px;line-height:1.35;margin:3px 0 0;letter-spacing:-.02em}
+.kicker{font-size:11px;letter-spacing:.13em;text-transform:uppercase;font-weight:650;color:var(--muted)}
+button{font:inherit;color:inherit;font-size:12px;background:none;border:1px solid var(--line);border-radius:7px;padding:5px 10px;cursor:pointer}
+button:hover,button:focus-visible{background:var(--soft);outline-color:var(--green)}
+button:disabled{opacity:.45;cursor:default}
+nav{margin-top:14px;border-bottom:1px solid var(--line);gap:17px}
+nav button{padding:6px 0 8px;border:0;border-bottom:2px solid transparent;color:var(--muted);border-radius:0;font-size:13px}
+nav button[aria-pressed=true]{border-color:var(--green);color:var(--green);font-weight:650}
+#feed{max-height:480px;overflow:auto;scrollbar-width:thin}
+article{padding:15px 1px}
+article+article{border-top:1px solid var(--line)}
+.provider{font-weight:650;color:var(--blue)}
+.claude .provider{color:var(--orange)}
+.name{font-weight:600}
+.model,.state,time,footer,.empty,.tip{font-size:12px;color:var(--muted)}
+.state{margin-left:auto}
+[data-state=running],.watching{color:var(--green)}
+[data-state=failed],[data-state=offline],.error{color:var(--danger)}
+.prompt{background:var(--soft);color:var(--muted);border-radius:8px;padding:8px 10px;font-size:13px;margin:9px 0;white-space:pre-wrap}
+.reply{white-space:pre-wrap;max-height:190px;overflow:auto;scrollbar-width:thin}
+.reply:empty{display:none}
+.tip:empty{display:none}
+footer{padding-top:10px;border-top:1px solid var(--line);gap:4px}
+.empty{padding:26px 0;text-align:center}
+#status:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px}
+@media(max-width:380px){main{padding:10px}.meta{gap:5px}.model{width:100%;order:5}}
+</style>
+<main>
+<header><div><div class="kicker">Team Dispatch</div><h1 id="title">项目动态</h1></div>
+<div class="controls"><button id="pause" disabled>暂停更新</button><button id="reload" disabled>刷新</button></div></header>
+<nav aria-label="按执行器筛选"><button data-kind="" aria-pressed="true">全部</button><button data-kind="claude" aria-pressed="false">Claude</button><button data-kind="codex" aria-pressed="false">Codex</button></nav>
+<section id="feed" aria-label="最近八项任务"><div class="empty">正在连接本机调度服务…</div></section>
+<footer><span id="status" role="status">正在连接</span><time id="time"></time></footer>
+</main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const label={queued:'排队中',running:'进行中',succeeded:'已完成',cancelled:'已取消',failed:'失败',offline:'进程失联'};
+const time=ts=>new Date(ts*1000).toLocaleTimeString('zh-CN',{hour12:false});
+let data,hostOrigin='*',mode='',paused=false,timer,timeout,pending=0,seq=1,ready=false,closed=false;
+function post(msg){window.parent.postMessage({jsonrpc:'2.0',...msg},hostOrigin)}
+function status(text,kind=''){el('status').className=kind;el('status').textContent=text}
+function text(node,value){if(node.textContent!==value) node.textContent=value}
+function render(){
+  if(!data)return;
+  text(el('title'),[data.project,data.session].filter(Boolean).join(' / '));
+  text(el('time'),'更新于 '+time(data.updated));
+  const feed=el('feed'), items=data.tasks.filter(t=>!mode||t.provider===mode);
+  const cards=new Map([...feed.children].map(n=>[n.dataset.id,n]));
+  let index=0;
+  for(const task of items){
+    let card=cards.get(task.id);
+    if(!card){
+      card=document.createElement('article');
+      card.dataset.id=task.id;
+      card.className=task.provider==='claude'?'claude':'codex';
+      card.innerHTML='<div class="meta"><span class="provider"></span><span class="name"></span><span class="model"></span><span class="state"></span><time></time></div><div class="prompt"></div><div class="reply"></div><div class="tip"></div>';
+    }
+    cards.delete(task.id);
+    const field=k=>card.querySelector('.'+k);
+    text(field('provider'),task.provider==='claude'?'Claude':'Codex');
+    text(field('name'),task.session);
+    text(field('model'),[task.model,task.effort].filter(Boolean).join(' · '));
+    field('state').dataset.state=task.status;
+    text(field('state'),task.cancel_requested&&task.status==='running'?'正在取消':label[task.status]||task.status);
+    text(card.querySelector('time'),time(task.created));
+    text(field('prompt'),task.prompt+(task.prompt_length>300?'…':''));
+    const reply=field('reply'), follow=reply.scrollHeight-reply.clientHeight-reply.scrollTop<18;
+    text(reply,task.reply||'');
+    let tip='';
+    if(task.status==='running') tip=task.reply?'回复片段仍在更新':'等待公开回复…';
+    if(task.status==='failed'||task.status==='offline') tip='请用 collect_results 查看详情。';
+    if(task.result_length>2400) tip='仅显示前 2400 字，完整回复可通过 read_result 查看。';
+    text(field('tip'),tip);
+    if(card!==feed.children[index]) feed.insertBefore(card,feed.children[index]||null);
+    if(follow&&task.status==='running')reply.scrollTop=reply.scrollHeight;
+    index++;
+  }
+  cards.forEach(n=>n.remove());
+  if(!items.length){
+    const message=document.createElement('div');message.className='empty';
+    message.textContent='暂时没有匹配的任务。';feed.appendChild(message);
+  }
+}
+function schedule(){
+  clearTimeout(timer);
+  if(paused||!data||closed||document.hidden)return;
+  timer=setTimeout(refresh,data.active?1500:5000);
+}
+function stop(reason){
+  clearTimeout(timer);clearTimeout(timeout);paused=true;pending=0;
+  el('pause').textContent='继续更新';status(reason,'error');
+}
+function refresh(){
+  if(!data||pending||closed)return;
+  clearTimeout(timer);
+  pending=++seq;
+  const args={project:data.project};
+  if(data.session)args.session=data.session;
+  post({id:pending,method:'tools/call',params:{name:'read_live',arguments:args}});
+  timeout=setTimeout(()=>stop('更新超时，请检查工具授权后重试'),12000);
+}
+function accept(result){
+  try{
+    if(!result||result.isError)throw Error();
+    const next=result.structuredContent||JSON.parse(result.content.find(c=>c.type==='text').text);
+    if(!next?.project||!Array.isArray(next.tasks))throw Error();
+    if(data&&(data.project!==next.project||data.session!==next.session))throw Error();
+    data=next;
+    el('pause').disabled=el('reload').disabled=false;
+    render();
+    status(paused?'已暂停':(data.active?'正在更新':'等待新任务'),paused?'':'watching');
+    schedule();
+  }catch{stop('无法读取动态，请检查客户端的 MCP Apps 支持和授权')}
+}
+el('pause').onclick=()=>{
+  if(paused){paused=false;el('pause').textContent='暂停更新';refresh()}
+  else{stop('已暂停');status('已暂停')}
+};
+el('reload').onclick=refresh;
+document.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{
+  mode=btn.dataset.kind;
+  document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));
+  render();
+});
+document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!paused&&!document.hidden)refresh()});
+window.addEventListener('message',e=>{
+  const msg=e.data;
+  if(closed||e.source!==window.parent||msg?.jsonrpc!=='2.0'||(hostOrigin!=='*'&&e.origin!==hostOrigin))return;
+  if(!ready&&msg.id===1&&msg.result){
+    if(e.origin&&e.origin!=='null')hostOrigin=e.origin;
+    ready=true;
+    post({method:'ui/notifications/initialized',params:{}});
+    new ResizeObserver(()=>post({method:'ui/notifications/size-changed',params:{height:Math.ceil(document.querySelector('main').getBoundingClientRect().height)}})).observe(document.querySelector('main'));
+  }else if(ready&&msg.method==='ui/notifications/tool-result'){accept(msg.params)}
+  else if(ready&&pending&&msg.id===pending&&!msg.method){
+    pending=0;clearTimeout(timeout);accept(msg.result);
+  }else if(msg.method==='ui/resource-teardown'){
+    closed=true;clearTimeout(timer);clearTimeout(timeout);post({id:msg.id,result:{}});
+  }
+});
+post({id:1,method:'ui/initialize',params:{protocolVersion:'2026-01-26',appInfo:{name:'Team Dispatch',version:'4.0'},appCapabilities:{availableDisplayModes:['inline']}}});
+setTimeout(()=>{if(!data&&!closed)status('请在支持 MCP Apps 的聊天中调用 watch_project','error')},12000);
+</script>
+</html>

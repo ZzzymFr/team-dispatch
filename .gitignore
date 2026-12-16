@@ -1,0 +1,10 @@
+# Local installation data: settings, task history and generated client config
+settings.json
+state/
+client-config/
+*.bak
+
+# Python
+.venv/
+__pycache__/
+*.pyc
